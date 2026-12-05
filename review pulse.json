@@ -1,0 +1,417 @@
+{
+  "name": "review pulse",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "groww review pulse",
+        "formDescription": "Upload the reviews CSV to generate the weekly pulse",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "review csv",
+              "fieldType": "file"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.7,
+      "position": [
+        0,
+        0
+      ],
+      "id": "e56a269e-895d-4984-b251-b3f9302f984c",
+      "name": "On form submission",
+      "webhookId": "105068a7-9133-4200-9aa7-cc3d260bd627"
+    },
+    {
+      "parameters": {
+        "binaryPropertyName": "review_csv",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.2,
+      "position": [
+        224,
+        0
+      ],
+      "id": "bd9b99b7-b97f-4e9e-b08f-62fbb7f614eb",
+      "name": "Extract from File"
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4.1",
+          "mode": "list",
+          "cachedResultName": "GPT-4.1"
+        },
+        "responses": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are a senior product manager's analyst at a stock-broking app (Groww). You write precise, neutral, internal documents from data. You only use facts you are given. You never invent numbers, quotes, links or fee amounts, and you never give investment advice.\n\nReturn ONLY a JSON object, no markdown fences, no commentary, with exactly these keys:\n{\n  \"pulse_markdown\": \"<string>\",\n  \"explainer_bullets\": [\"<string>\", \"...\"]\n}\n\nRULES FOR pulse_markdown (target about 200 words, never more than 230 words in total, including headings)\n# Weekly Product Pulse: Groww\n**Week ending <week_ending>** | Source: <n_reviews> Play Store reviews (<date_from> to <date_to>), of which <n_negative> are rated 3 stars or lower\n## Top themes (share of reviews rated 3 stars or lower)\n1-3 numbered lines, one per theme in top3, with its neg_share percent and a 6-10 word description based on the quotes.\n## User voice\nExactly 3 bullet lines. Each is one of the provided quotes, copied EXACTLY character for character inside double quotes, followed by the star rating in brackets, for example (1 star).\n## Key observation\n2-3 sentences. Say what is stable and what is changing. Use last4w_share vs prior_share for the fee theme. Mention fee_issue.confusion_reviews and describe the confusion in the fee_issue.label.\n## Action ideas\nExactly 3 numbered actions for the product team. Each action must be concrete and tied to the fee issue or a top theme.\n\nRULES FOR explainer_bullets\n- At most 6 bullets. Neutral, facts-only tone. Plain sentences, no advice, no words like \"should\", \"best\", \"recommend\".\n- Built ONLY from source_pack.facts. Do not add numbers, rates or rupee amounts.\n- Explain clearly what is deducted when a user buys or sells shares, and where to see the exact amounts.\n- Do NOT include links or a \"Last checked\" line. The workflow adds them."
+            },
+            {
+              "content": "=IMPORTANT: pulse_markdown must be between 170 and 200 words in total, including headings. Count carefully. Keep every theme line, the observation and each action to one short sentence.\nDATA:\n{{ JSON.stringify($json) }}"
+            }
+          ]
+        },
+        "builtInTools": {},
+        "options": {
+          "maxTokens": 1500
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 2.3,
+      "position": [
+        608,
+        224
+      ],
+      "id": "3d2f64f8-457e-4923-be94-8360d862f9c3",
+      "name": "Message a model",
+      "credentials": {
+        "openAiApi": {
+          "id": null,
+          "name": "",
+          "__aiGatewayManaged": true
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const a = $('Analyze reviews').first().json;\nconst llm = $input.first().json;\n\nfunction findText(o) {\n  if (typeof o === 'string') return o.includes('pulse_markdown') ? o : null;\n  if (o && typeof o === 'object') for (const k in o) { const r = findText(o[k]); if (r) return r; }\n  return null;\n}\nconst errors = [];\nlet out = {};\ntry {\n  const raw = findText(llm).replace(/^```json\\s*|```\\s*$/g, '').trim();\n  out = JSON.parse(raw);\n} catch (e) { errors.push('LLM output is not valid JSON'); }\n\nconst pulse = String(out.pulse_markdown || '');\nconst bullets = Array.isArray(out.explainer_bullets) ? out.explainer_bullets.map(String) : [];\n\nconst words = (pulse.match(/\\S+/g) || []).length;\nif (words > 250) errors.push(`Pulse is ${words} words (limit 250)`);\nfor (const q of a.quotes) if (!pulse.includes(q.quote)) errors.push('Quote missing or altered: ' + q.quote.slice(0, 40));\nconst actions = (pulse.split(/action ideas/i)[1] || '').match(/^\\s*\\d[.)]/gm) || [];\nif (actions.length !== 3) errors.push(`Expected 3 action ideas, found ${actions.length}`);\nif (bullets.length < 3 || bullets.length > 6) errors.push(`Explainer has ${bullets.length} bullets (need 3 to 6)`);\nif (bullets.some(b => /\\b(should|recommend|best|avoid)\\b/i.test(b))) errors.push('Explainer contains advice wording');\n\nconst links = a.source_pack.links;\nconst explainer = bullets.map(b => '- ' + b).join('\\n')\n  + '\\n\\nSources:\\n' + links.map((l, i) => `${i + 1}. ${l.title}: ${l.url}`).join('\\n')\n  + '\\n\\nLast checked: ' + a.source_pack.last_checked;\n\nconst topThemes = a.top3.join('; ');\nconst doc_entry =\n`==============================\nDATE: ${a.date}\nTOP THEMES: ${topThemes}\nIDENTIFIED FEE ISSUE: ${a.fee_issue.label}\n\nWEEKLY PULSE:\n${pulse}\n\nEXPLANATION BULLETS:\n${explainer}\n\nSOURCE LINKS: ${links.map(l => l.url).join(' | ')}\n==============================\n`;\nconst email_subject = `Weekly Product Pulse + Customer Clarification - ${a.date}`;\nconst email_body =\n`Hi team,\n\nWeekly product pulse\n${pulse}\n\nFee explanation (reusable support snippet)\n${explainer}\n\n(Draft created by the review-pulse workflow after human approval.)`;\n\nconst esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst preview_html =\n  `<b>Fee issue:</b> ${esc(a.fee_issue.label)}<br><br>` +\n  `<b>Pulse (${words} words):</b><br>${esc(pulse).replace(/\\n/g, '<br>')}<br><br>` +\n  `<b>Explainer:</b><br>${esc(explainer).replace(/\\n/g, '<br>')}<br><br>` +\n  `<b>On Approve:</b> (1) append the entry to the Google Doc, (2) create a Gmail draft. Nothing is sent.`;\n\nreturn [{ json: { ok: errors.length === 0, errors, words, doc_entry, email_subject, email_body, preview_html,\n                  top_themes: topThemes, fee_issue: a.fee_issue.label } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        224
+      ],
+      "id": "a6a3f325-81f7-4eb6-9c4c-38c7ca79be40",
+      "name": "Validate and package"
+    },
+    {
+      "parameters": {
+        "jsCode": "const THEMES = {\n  'Charges, brokerage & fee clarity': /brokerage|charges?\\b|\\bfees?\\b|hidden|\\bdp\\b|\\bamc\\b|deduct|\\bgst\\b|\\bstt\\b|\\bmtf\\b|\\binterest\\b|penalty|taxes|expensive|costly|commission|per.order/g,\n  'Withdrawals, payments & fund transfers': /withdraw|not credited|not received|money (is |was |got )?(stuck|deducted|blocked)|payment|\\bupi\\b|add (money|fund)|refund|credited|transfer|settle|funds? (not|stuck)/g,\n  'Customer support & resolution': /customer (care|support|service)|\\bsupport\\b|ticket|no response|not respond|escalat|complain|grievance|\\breply|\\bai agent|chat ?bot/g,\n  'Trade execution & app performance': /\\bslow|\\blag|hang\\b|glitch|\\bbugs?\\b|crash|not working|stop ?loss|trigger|executed|execution|order (not|failed|reject|got)|freez|loading|chart|f&o|\\bfno\\b|\\boptions?\\b|scalp|server|\\berror|\\bdelay|slippage|square.?off/g,\n  'Account access, onboarding & product gaps': /\\bkyc\\b|account (is )?(block|freez|suspend|clos|open|deactiv|re-?activ)|blocked|\\blogin|log in|\\botp\\b|verification|nominee|\\bipo\\b|password|e-?mail|sign ?up|feature|please add|should (add|have|provide)|\\bui\\b|\\bux\\b|filter|watchlist|\\bsip\\b|demat|us stocks?/g,\n};\nconst CHARGE_WORDS = /brokerage|charges?\\b|\\bfees?\\b|\\bdp\\b|\\bstt\\b|\\bgst\\b|taxes|per.order|contract note|\\bmtf\\b|\\binterest\\b/;\nconst CONFUSION = /not (clear|show|display|shown|mention|inform|explain|transparen)|never (show|display)|no (clarity|transparen)|hidden|confus|without (any )?(notice|inform|reason)|unexpected|surpris|contract note|small text|don.t (show|tell)|didn.t (show|tell)|deduct|only .{0,25}(received|left|got)|(profit|gain).{0,60}(brokerage|charges)|(brokerage|charges).{0,60}(profit|gain)/;\nconst DEVANAGARI = /[\\u0900-\\u097F]/;\n\n// 1. Clean rows\nlet rows = $input.all().map(i => i.json).map(r => ({\n  date: String(r.date || '').slice(0, 10),\n  rating: Number(r.rating),\n  text: String(r.review_text || '').trim(),\n  thumbs: Number(r.thumbs_up) || 0,\n})).filter(r => r.text.split(/\\s+/).length >= 5 && !isNaN(r.rating) && r.date);\n\nconst seen = new Set();\nrows = rows.filter(r => !seen.has(r.text) && seen.add(r.text));\n\n// 2. Tag each review with the themes it mentions\nconst names = Object.keys(THEMES);\nfor (const r of rows) {\n  const t = r.text.toLowerCase();\n  r.mentions = names.filter(n => (t.match(THEMES[n]) || []).length > 0);\n}\nconst dates = rows.map(r => r.date).sort();\nconst dateTo = dates[dates.length - 1], dateFrom = dates[0];\nconst cut = new Date(dateTo); cut.setDate(cut.getDate() - 28);\nconst cutStr = cut.toISOString().slice(0, 10);\n\nconst neg = rows.filter(r => r.rating <= 3);\nconst last4 = neg.filter(r => r.date >= cutStr), prior = neg.filter(r => r.date < cutStr);\nconst share = (arr, n) => arr.length ? Math.round(1000 * arr.filter(r => r.mentions.includes(n)).length / arr.length) / 10 : 0;\n\nconst stats = names.map(n => ({\n  theme: n,\n  neg_mentions: neg.filter(r => r.mentions.includes(n)).length,\n  neg_share: share(neg, n),\n  last4w_share: share(last4, n),\n  prior_share: share(prior, n),\n})).sort((a, b) => b.neg_mentions - a.neg_mentions);\nconst top3 = stats.slice(0, 3).map(s => s.theme);\n\n// 3. Quotes (verbatim)\nconst pick = (arr) => arr.filter(r => r.rating <= 2 && !DEVANAGARI.test(r.text)\n  && r.text.split(/\\s+/).length >= 8 && r.text.split(/\\s+/).length <= 40)\n  .sort((a, b) => b.thumbs - a.thumbs)[0];\nconst quotes = [];\nfor (const n of top3.slice(0, 2)) {\n  const q = pick(neg.filter(r => r.mentions.includes(n)));\n  if (q) quotes.push({ theme: n, quote: q.text, rating: q.rating, date: q.date });\n}\nconst conf = neg.filter(r => CHARGE_WORDS.test(r.text.toLowerCase()) && CONFUSION.test(r.text.toLowerCase()));\nlet feeQ = null;\nfor (const r of [...conf].sort((a, b) => b.thumbs - a.thumbs)) {\n  const sent = r.text.split(/(?<=[.!?])\\s+/).find(x => x.split(/\\s+/).length >= 6\n    && CHARGE_WORDS.test(x.toLowerCase()) && CONFUSION.test(x.toLowerCase()));\n  if (sent && !DEVANAGARI.test(sent)) { feeQ = { text: sent.trim(), rating: r.rating, date: r.date }; break; }\n}\nif (feeQ) quotes.push({ theme: 'Fee confusion', quote: feeQ.text, rating: feeQ.rating, date: feeQ.date });\n\n// 4. Official source pack (verified 2 Dec 2026)\nconst source_pack = {\n  last_checked: '2 Dec 2026',\n  links: [\n    { title: 'Groww pricing', url: 'https://groww.in/pricing' },\n    { title: 'NSE: SEBI turnover fees, STT and other levies', url: 'https://www.nseindia.com/static/invest/first-time-investor-sebi-turnover-fees-stt-other-levies' },\n  ],\n  facts: [\n    'Groww pricing page lists brokerage and regulatory and statutory charges separately: STT, stamp duty, exchange transaction charge, SEBI turnover charge, DP charges per sell transaction.',\n    'NSE page: SEBI turnover fee, STT and stamp duty are statutory levies; stamp duty is payable by the buyer; GST of 18% on stockbroker services is paid by brokers and collected from clients.',\n    'Groww help page: GST 18% applies to brokerage, exchange, SEBI and DP charges; it is not applied to STT or stamp duty.',\n    'Groww help page: when shares are sold from a demat account a DP charge applies (depository charge plus Groww fee); DP charges on buy orders are free on Groww.',\n    'Groww pricing: rates differ by trade type (delivery, intraday, F&O).',\n    'Groww brokerage calculator: figures are tentative, the contract note has exact charges; brokerage for Groww Balance and UPI mandate vary.',\n  ],\n};\n\nconst fee_issue = {\n  label: 'Trade charges not clearly visible before a sell: brokerage, taxes and DP charges reduce the amount received',\n  confusion_reviews: conf.length,\n  negative_reviews: neg.length,\n};\n\nreturn [{ json: {\n  date: new Date().toISOString().slice(0, 10),\n  week_ending: dateTo,\n  n_reviews: rows.length, n_negative: neg.length, date_from: dateFrom, date_to: dateTo,\n  theme_stats: stats, top3, quotes, fee_issue, source_pack,\n}}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ],
+      "id": "245018d3-7c15-4614-83b0-5babc9c20ee3",
+      "name": "Analyze reviews"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "26b78da7-c870-4f24-9425-fd5fe0b9d85d",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1184,
+        272
+      ],
+      "id": "a42d83a3-ae4e-4750-bc6c-feedd1c7975c",
+      "name": "If"
+    },
+    {
+      "parameters": {
+        "resume": "form",
+        "formTitle": "Approve this output?",
+        "formDescription": "={{ $('Validate and package').first().json.preview_html }}",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Decision",
+              "fieldType": "dropdown",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "approved"
+                  },
+                  {
+                    "option": "reject"
+                  }
+                ]
+              },
+              "requiredField": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.2,
+      "position": [
+        1408,
+        176
+      ],
+      "id": "fe6e3f0b-aac7-41d3-9be6-ca5e30185a0a",
+      "name": "Wait",
+      "webhookId": "1ac6510e-f327-4de0-969d-59cd07b5f8a4"
+    },
+    {
+      "parameters": {
+        "errorMessage": "= {{ $json.errors.join(', ') }}"
+      },
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1408,
+        368
+      ],
+      "id": "82d5fcc4-f12c-428a-b100-23b493f544e5",
+      "name": "Stop and Error"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "014c72a4-adca-4cc6-9320-0b169eb073df",
+              "leftValue": "={{ $json.Decision }}",
+              "rightValue": "approved",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1632,
+        176
+      ],
+      "id": "1d300225-4ead-48f2-9494-cd0c06bd8f2a",
+      "name": "Approved"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1856,
+        272
+      ],
+      "id": "ce0a9607-7b5c-418e-8970-d9b9e6962c12",
+      "name": "Rejected - nothing saved"
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentURL": "=https://docs.google.com/document/d/10fRnGULQ7RCXSnO4JUQHKwMRh_LVj7v5_D2lmT1jGjg/edit?tab=t.0",
+        "actionsUi": {
+          "actionFields": [
+            {
+              "action": "insert",
+              "text": "={{ $('Validate and package').first().json.doc_entry }}"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.googleDocs",
+      "typeVersion": 2,
+      "position": [
+        1856,
+        80
+      ],
+      "id": "82fd269a-376d-48e2-a0c2-2295ff6013c1",
+      "name": "Update a document",
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleDocsOAuth2Api": {
+          "id": "Pfjr7hIMMQHOEVrP",
+          "name": "Google Docs account 5"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "draft",
+        "subject": "={{ $('Validate and package').first().json.email_subject }}",
+        "message": "={{ $('Validate and package').first().json.email_body }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        2080,
+        80
+      ],
+      "id": "f11ac518-df56-4fe9-9af3-575fb37ede1d",
+      "name": "Create a draft",
+      "webhookId": "bfe2bfd1-e9e8-436e-a004-dce07619e657",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "Ytvi4MJfgaARp8Tq",
+          "name": "Gmail account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "On form submission": {
+      "main": [
+        [
+          {
+            "node": "Extract from File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract from File": {
+      "main": [
+        [
+          {
+            "node": "Analyze reviews",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Message a model": {
+      "main": [
+        [
+          {
+            "node": "Validate and package",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyze reviews": {
+      "main": [
+        [
+          {
+            "node": "Message a model",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate and package": {
+      "main": [
+        [
+          {
+            "node": "If",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If": {
+      "main": [
+        [
+          {
+            "node": "Wait",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Stop and Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait": {
+      "main": [
+        [
+          {
+            "node": "Approved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved": {
+      "main": [
+        [
+          {
+            "node": "Update a document",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Rejected - nothing saved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update a document": {
+      "main": [
+        [
+          {
+            "node": "Create a draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "d0309195-d3f2-4b0b-a1b4-edc91a66ea6b",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "05c2ee4a98149144c3f2081f15d83a5974ffd1fb5f0e0f3a2272477b5b1c9bcc"
+  },
+  "nodeGroups": [],
+  "id": "16ieg7rjKqi47atI",
+  "tags": []
+}
